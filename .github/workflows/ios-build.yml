@@ -6,7 +6,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
@@ -14,7 +14,7 @@ jobs:
       - name: Generate project
         run: xcodegen generate --spec project.yml
       - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode_15.4.app
+        run: sudo xcode-select -s /Applications/Xcode.app
       - name: Build (unsigned)
         run: |
           xcodebuild build \
