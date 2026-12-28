@@ -79,18 +79,32 @@ workflows:
         script: |
           set -euo pipefail
           export LANG=en_US.UTF-8
-          python3 - << 'PYKEY'
-          import base64, json, os
-          p8 = base64.b64decode(os.environ["NS_P8_BASE64"]).decode()
-          key_json = {
-              "key_id": "YQ6K84ZLX3",
-              "issuer_id": "013f80a5-7f25-4829-992e-6bb0a2ea40f3",
-              "key": p8,
-              "in_house": False
+          python3 - << 'PYPLIST'
+          import plistlib, base64, os
+          opts = {
+              "method": "app-store-connect",
+              "destination": "upload",
+              "signingStyle": "manual",
+              "teamID": "48VY8AUDL7",
+              "provisioningProfiles": {"com.alphapulse.northstar": "NorthStar AppStore Profile"}
           }
-          with open("/tmp/asc_api_key.json", "w") as f:
-              json.dump(key_json, f)
-          PYKEY
-          IPA_PATH=$(ls build/export/*.ipa | head -n 1)
-          fastlane pilot upload --ipa "$IPA_PATH" --api_key_path /tmp/asc_api_key.json --skip_waiting_for_build_processing true
-          rm -f /tmp/asc_api_key.json
+          with open("ExportUploadOptions.plist", "wb") as f:
+              plistlib.dump(opts, f)
+          p8 = base64.b64decode(os.environ["NS_P8_BASE64"])
+          with open("/tmp/AuthKey_YQ6K84ZLX3.p8", "wb") as f:
+              f.write(p8)
+          PYPLIST
+          chmod 600 /tmp/AuthKey_YQ6K84ZLX3.p8
+          xcodebuild -exportArchive \
+            -archivePath build/NorthStar.xcarchive \
+            -exportPath build/upload_tmp \
+            -exportOptionsPlist ExportUploadOptions.plist \
+            -authenticationKeyPath /tmp/AuthKey_YQ6K84ZLX3.p8 \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            2>&1 | tee build/upload.log
+          rm -f /tmp/AuthKey_YQ6K84ZLX3.p8
+          if ! grep -q "Uploaded package is processing\|EXPORT SUCCEEDED\|Upload succeeded\|Successfully uploaded" build/upload.log; then
+            echo "ERROR: Xcode upload 日志未确认成功，终止构建"
+            exit 1
+          fi
