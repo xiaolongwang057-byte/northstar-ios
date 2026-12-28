@@ -9,6 +9,7 @@ struct IAPPaywallView: View {
     @State private var passwordInput: String = ""
 
     var onSyncWebLogin: ((String, String) -> Void)? = nil
+    var onOpenLoginPage: (() -> Void)? = nil
 
     var body: some View {
         NavigationView {
