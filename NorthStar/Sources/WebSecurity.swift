@@ -65,7 +65,7 @@ enum WebSecurity {
         var tabs = document.querySelectorAll('button, [role="tab"], a');
         for (var k = 0; k < tabs.length; k++) {
           var tt = (tabs[k].innerText || '').trim();
-          if (tt === 'Google') { tabs[k].style.display = 'none'; }
+          if (tt === 'Google' || tt === 'Phone') { tabs[k].style.display = 'none'; }
         }
         if (location.hash.indexOf('#/login') === 0 && !document.body.getAttribute('data-ns-email-init')) {
           for (var m = 0; m < tabs.length; m++) {
