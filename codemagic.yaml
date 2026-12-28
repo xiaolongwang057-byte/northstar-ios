@@ -3,10 +3,14 @@ workflows:
     name: NorthStar iOS -> TestFlight
     instance_type: mac_mini_m2
     max_build_duration: 30
+    integrations:
+      # 对应主人在 Codemagic UI -> Team settings -> Developer Portal -> Manage keys 里填的密钥参考名称
+      app_store_connect: northstar-codemagic
     environment:
       xcode: latest
-      vars:
-        BUNDLE_ID: "com.alphapulse.northstar"
+      ios_signing:
+        distribution_type: app_store
+        bundle_identifier: com.alphapulse.northstar
     scripts:
       - name: Install XcodeGen
         script: |
@@ -16,16 +20,15 @@ workflows:
         script: |
           xcodegen generate --spec project.yml
           test -f NorthStar.xcodeproj/xcshareddata/xcschemes/NorthStar.xcscheme
-      - name: Fetch signing files via App Store Connect API key
-        script: |
-          app-store-connect fetch-signing-files "$BUNDLE_ID" --type IOS_APP_STORE --create
-          keychain initialize
-      - name: Build IPA
+      - name: Build signed IPA
         script: |
           xcode-project build-ipa --project NorthStar.xcodeproj --scheme NorthStar
     artifacts:
       - build/ios/ipa/*.ipa
     publishing:
       app_store_connect:
+        # 使用上方 integrations 中引用的 Apple Developer Portal API Key 上传二进制
+        auth: integration
+        # 上传至 App Store Connect 构建版本（先不自动提交苹果审核，审核由主人确认后再点）
         submit_to_testflight: false
         submit_to_app_store: false
