@@ -58,6 +58,7 @@ enum WebSecurity {
             if (t.indexOf(buyWords[w]) >= 0) { el.style.display = 'none'; break; }
           }
           var href = (el.getAttribute('href') || '').toLowerCase();
+          if (el.tagName === 'A' && (t.indexOf('free trial') >= 0 || t.indexOf('14-day') >= 0)) { el.style.display = 'none'; continue; }
           if (href && (href.indexOf('/pricing') >= 0 || href.indexOf('#/subscribe') >= 0)) {
             el.style.display = 'none';
           }
