@@ -52,7 +52,35 @@ final class WebViewModel: ObservableObject {
           } else {
             hidePurchaseEntries();
           }
-          setInterval(hidePurchaseEntries, 1500);
+          function ensureEmailLoginOnly() {
+            var els = document.querySelectorAll('button, [role="tab"], a');
+            for (var k = 0; k < els.length; k++) {
+              var t = (els[k].innerText || '').trim();
+              if (t === 'Google') {
+                els[k].style.display = 'none';
+              }
+            }
+            // 隐藏后若存在可见的 Email 切换按钮且 Google 已被隐藏，则自动激活一次 Email 表单
+            if (!document.body.getAttribute('data-ns-email-auto')) {
+              for (var m = 0; m < els.length; m++) {
+                var et = (els[m].innerText || '').trim();
+                if (et === 'Email' && els[m].offsetParent !== null) {
+                  var gVisible = false;
+                  for (var n = 0; n < els.length; n++) {
+                    if ((els[n].innerText || '').trim() === 'Google' && els[n].offsetParent !== null) gVisible = true;
+                  }
+                  if (!gVisible) {
+                    document.body.setAttribute('data-ns-email-auto', '1');
+                    try { els[m].click(); } catch(e) {}
+                  }
+                  break;
+                }
+              }
+            }
+          }
+          function runHide() { hidePurchaseEntries(); ensureEmailLoginOnly(); }
+          runHide();
+          setInterval(runHide, 1200);
         })();
         """
         let script = WKUserScript(source: js, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
