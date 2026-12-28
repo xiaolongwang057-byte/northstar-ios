@@ -30,7 +30,7 @@ enum L10n {
         "add": ["en": "Add", "zh": "添加", "ko": "추가"],
         "already_added": ["en": "Already in watchlist.", "zh": "该代码已在自选股中。", "ko": "이미 추가된 종목입니다."],
         "invalid_symbol": ["en": "1-10 letters, digits, dots or hyphens.", "zh": "以字母开头，可含数字、点和短横线，最多 10 位。", "ko": "영문자로 시작하는 1~10자 코드를 입력하세요."],
-        "watchlist_footer": ["en": "Saved on your device (works offline). Write quick research notes for each symbol and tap a stock to open its latest structure chart. Not investment advice.", "zh": "自选股与备注保存在本机（离线可用），点击股票可打开最新公开结构图。不构成投资建议。", "ko": "관심종목과 메모가 기기에 저장되며 오프라인에서도 볼 수 있습니다. 종목을 누륨면 최신 구조 차트가 열립니다."],
+        "watchlist_footer": ["en": "Stock quotes may be delayed and are shown with their quote timestamp. Cached on device for offline viewing. Tap a symbol to open its structure chart. For informational purposes only, not investment advice.", "zh": "股价行情可能存在延迟并标注行情时间，支持本机缓存离线查看；点击股票打开结构大图。仅供参考，不构成投资建议。", "ko": "주식 시세는 지연될 수 있으며 시세 시각과 함께 표시됩니다. 종목을 누륨면 구조 차트로 이동합니다. 투자 조언이 아닙니다."],
         "offline_note": ["en": "Offline mode: showing last saved prices.", "zh": "离线模式：显示上次保存的行情。", "ko": "오프라인 모드: 마지막 저장 시세를 표시합니다."],
         "notifications": ["en": "Notifications", "zh": "通知", "ko": "알림"],
         "daily_reminder": ["en": "Daily Research Reminder", "zh": "每日研究提醒", "ko": "일일 리서치 알림"],

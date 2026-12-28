@@ -1,64 +1,115 @@
 import SwiftUI
 import Combine
 
-struct ResearchNoteItem: Identifiable, Codable {
-    var symbol: String
-    var note: String
+struct WatchlistItem: Identifiable, Codable {
+    let symbol: String
     var id: String { symbol }
 }
 
-final class WatchlistStore: ObservableObject {
-    @Published private(set) var items: [ResearchNoteItem] = []
+struct CachedQuote: Codable {
+    let symbol: String
+    let price: Double
+    let prevClose: Double?
+    let changePct: Double?
+    let quoteTs: String?
+    let updatedAt: TimeInterval
+}
 
-    private let defaultsKey = "northstar.researchNotes.items.v3"
+private struct QuoteResponse: Codable {
+    let code: Int?
+    let data: QuoteData?
+}
+private struct QuoteData: Codable {
+    let symbol: String?
+    let price: Double?
+    let prev_close: Double?
+    let change_pct: Double?
+    let ts: String?
+}
+
+final class WatchlistStore: ObservableObject {
+    @Published private(set) var items: [WatchlistItem] = []
+    @Published private(set) var quotes: [String: CachedQuote] = [:]
+    @Published var isRefreshing = false
+    @Published var lastOnline = true
+
+    private let defaultsKey = "northstar.watchlist.symbols.v2"
+    private let cacheFileURL: URL = {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        return dir.appendingPathComponent("northstar_watchlist_quotes.json")
+    }()
 
     init() { loadLocal() }
 
     func loadLocal() {
-        if let data = UserDefaults.standard.data(forKey: defaultsKey),
-           let arr = try? JSONDecoder().decode([ResearchNoteItem].self, from: data) {
-            items = arr
+        if let arr = UserDefaults.standard.stringArray(forKey: defaultsKey) {
+            items = arr.map { WatchlistItem(symbol: $0) }
         } else {
-            items = [
-                ResearchNoteItem(symbol: "AAPL", note: "Daily structure watch"),
-                ResearchNoteItem(symbol: "NVDA", note: "Track latest pivot zone"),
-                ResearchNoteItem(symbol: "MSFT", note: "Weekly trend follow-up")
-            ]
-            persist()
+            items = [WatchlistItem(symbol: "AAPL"), WatchlistItem(symbol: "NVDA"), WatchlistItem(symbol: "MSFT")]
+            persistItems()
+        }
+        if let data = try? Data(contentsOf: cacheFileURL),
+           let cached = try? JSONDecoder().decode([String: CachedQuote].self, from: data) {
+            quotes = cached
         }
     }
 
-    private func persist() {
-        if let data = try? JSONEncoder().encode(items) {
-            UserDefaults.standard.set(data, forKey: defaultsKey)
+    private func persistItems() {
+        UserDefaults.standard.set(items.map { $0.symbol }, forKey: defaultsKey)
+    }
+
+    private func persistQuotes() {
+        if let data = try? JSONEncoder().encode(quotes) {
+            try? data.write(to: cacheFileURL, options: [.atomic])
         }
     }
 
     func add(_ symbol: String) {
         let s = symbol.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         guard isValidSymbol(s), !items.contains(where: { $0.symbol == s }) else { return }
-        items.append(ResearchNoteItem(symbol: s, note: ""))
-        persist()
-    }
-
-    func updateNote(for id: String, note: String) {
-        guard let idx = items.firstIndex(where: { $0.id == id }) else { return }
-        items[idx].note = String(note.prefix(200))
-        persist()
+        items.append(WatchlistItem(symbol: s))
+        persistItems()
+        Task { await refresh() }
     }
 
     func delete(at offsets: IndexSet) {
         items.remove(atOffsets: offsets)
-        persist()
+        persistItems()
     }
 
     func move(from source: IndexSet, to destination: Int) {
         items.move(fromOffsets: source, toOffset: destination)
-        persist()
+        persistItems()
     }
 
     func isValidSymbol(_ s: String) -> Bool {
         return s.range(of: "^[A-Z][A-Z0-9.-]{0,9}$", options: .regularExpression) != nil
+    }
+
+    func refresh() async {
+        if items.isEmpty || isRefreshing { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        var gotAny = false
+        for item in items {
+            guard let url = URL(string: "https://app.xuanduzhixuan.com/api/quote?symbol=\(item.symbol)") else { continue }
+            do {
+                let (data, response) = try await URLSession.shared.data(from: url)
+                guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { continue }
+                if let qr = try? JSONDecoder().decode(QuoteResponse.self, from: data),
+                   qr.code == 0, let qd = qr.data, let price = qd.price {
+                    quotes[item.symbol] = CachedQuote(
+                        symbol: item.symbol, price: price, prevClose: qd.prev_close,
+                        changePct: qd.change_pct, quoteTs: qd.ts,
+                        updatedAt: Date().timeIntervalSince1970
+                    )
+                    gotAny = true
+                }
+            } catch {}
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+        lastOnline = gotAny
+        if gotAny { persistQuotes() }
     }
 }
 
@@ -68,9 +119,39 @@ struct WatchlistView: View {
     @StateObject private var store = WatchlistStore()
     @State private var adding = false
 
+    private static let tsFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let tsFormatterPlain: ISO8601DateFormatter = ISO8601DateFormatter()
+
+    private func quoteTimeLabel(_ q: CachedQuote) -> String {
+        if let ts = q.quoteTs {
+            let norm = ts.replacingOccurrences(of: "(\\.\\d{3})\\d+", with: "$1", options: .regularExpression)
+            let d = Self.tsFormatter.date(from: norm) ?? Self.tsFormatterPlain.date(from: norm)
+            if let d = d {
+                let df = DateFormatter()
+                df.dateFormat = "MM-dd HH:mm"
+                df.timeZone = TimeZone(identifier: "UTC")
+                return "Quote " + df.string(from: d) + " UTC"
+            }
+        }
+        let df = DateFormatter()
+        df.dateFormat = "MM-dd HH:mm"
+        return "Saved " + df.string(from: Date(timeIntervalSince1970: q.updatedAt))
+    }
+
     var body: some View {
         NavigationStack {
             List {
+                if !store.lastOnline {
+                    Section {
+                        Label(L10n.t("offline_note"), systemImage: "wifi.slash")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                    }
+                }
                 Section {
                     if store.items.isEmpty {
                         Button { adding = true } label: {
@@ -78,30 +159,30 @@ struct WatchlistView: View {
                         }
                     } else {
                         ForEach(store.items) { item in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Button { openStock(item.symbol) } label: {
-                                    HStack {
-                                        Text(item.symbol)
-                                            .font(.headline)
-                                            .foregroundStyle(.primary)
-                                        Spacer()
-                                        Text("Structure Chart")
-                                            .font(.caption)
-                                            .foregroundStyle(Color.blue)
-                                        Image(systemName: "arrow.up.right.square")
-                                            .font(.caption)
-                                            .foregroundStyle(Color.blue)
+                            Button { openStock(item.symbol) } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(item.symbol).font(.headline)
+                                        if let q = store.quotes[item.symbol] {
+                                            Text(quoteTimeLabel(q)).font(.caption2).foregroundStyle(.secondary)
+                                        }
                                     }
+                                    Spacer()
+                                    if let q = store.quotes[item.symbol] {
+                                        VStack(alignment: .trailing, spacing: 4) {
+                                            Text(String(format: "$%.2f", q.price)).font(.system(.headline, design: .rounded))
+                                            if let pct = q.changePct {
+                                                Text(String(format: "%+.2f%%", pct))
+                                                    .font(.caption.bold())
+                                                    .foregroundStyle(pct >= 0 ? Color.green : Color.red)
+                                            }
+                                        }
+                                    } else {
+                                        Text("—").foregroundStyle(.secondary)
+                                    }
+                                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary).padding(.leading, 6)
                                 }
-                                TextField("Note (offline)", text: Binding(
-                                    get: { item.note },
-                                    set: { store.updateNote(for: item.id, note: $0) }
-                                ))
-                                .font(.caption)
-                                .textFieldStyle(.plain)
-                                .foregroundStyle(.secondary)
                             }
-                            .padding(.vertical, 2)
                         }
                         .onDelete(perform: store.delete)
                         .onMove(perform: store.move)
@@ -116,9 +197,17 @@ struct WatchlistView: View {
                     if !store.items.isEmpty { EditButton() }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button { adding = true } label: { Image(systemName: "plus") }
+                    HStack {
+                        Button { Task { await store.refresh() } } label: {
+                            if store.isRefreshing { ProgressView() } else { Image(systemName: "arrow.clockwise") }
+                        }
+                        .disabled(store.isRefreshing)
+                        Button { adding = true } label: { Image(systemName: "plus") }
+                    }
                 }
             }
+            .refreshable { await store.refresh() }
+            .task { await store.refresh() }
             .sheet(isPresented: $adding) { AddSymbolSheet(store: store, isPresented: $adding) }
         }
     }
