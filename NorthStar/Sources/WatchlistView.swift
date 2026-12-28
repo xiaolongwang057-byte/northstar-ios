@@ -11,6 +11,7 @@ struct CachedQuote: Codable {
     let price: Double
     let prevClose: Double?
     let changePct: Double?
+    let quoteTs: String?
     let updatedAt: TimeInterval
 }
 
@@ -23,6 +24,7 @@ private struct QuoteData: Codable {
     let price: Double?
     let prev_close: Double?
     let change_pct: Double?
+    let ts: String?
 }
 
 @MainActor
@@ -38,9 +40,7 @@ final class WatchlistStore: ObservableObject {
         return dir.appendingPathComponent("northstar_watchlist_quotes.json")
     }()
 
-    init() {
-        loadLocal()
-    }
+    init() { loadLocal() }
 
     func loadLocal() {
         if let arr = UserDefaults.standard.stringArray(forKey: defaultsKey) {
@@ -101,21 +101,16 @@ final class WatchlistStore: ObservableObject {
                    qr.code == 0, let qd = qr.data, let price = qd.price {
                     quotes[item.symbol] = CachedQuote(
                         symbol: item.symbol, price: price, prevClose: qd.prev_close,
-                        changePct: qd.change_pct, updatedAt: Date().timeIntervalSince1970
+                        changePct: qd.change_pct, quoteTs: qd.ts,
+                        updatedAt: Date().timeIntervalSince1970
                     )
                     gotAny = true
                 }
-            } catch {
-                // keep cached value on network failure
-            }
+            } catch {}
             try? await Task.sleep(nanoseconds: 150_000_000)
         }
-        if gotAny {
-            lastOnline = true
-            persistQuotes()
-        } else {
-            lastOnline = false
-        }
+        lastOnline = gotAny
+        if gotAny { persistQuotes() }
     }
 }
 
@@ -124,6 +119,28 @@ struct WatchlistView: View {
     let openStock: (String) -> Void
     @StateObject private var store = WatchlistStore()
     @State private var adding = false
+
+    private static let tsFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let tsFormatterPlain: ISO8601DateFormatter = ISO8601DateFormatter()
+
+    private func quoteTimeLabel(_ q: CachedQuote) -> String {
+        if let ts = q.quoteTs {
+            let d = Self.tsFormatter.date(from: ts) ?? Self.tsFormatterPlain.date(from: ts)
+            if let d = d {
+                let df = DateFormatter()
+                df.dateFormat = "MM-dd HH:mm"
+                df.timeZone = TimeZone(identifier: "UTC")
+                return "Quote " + df.string(from: d) + " UTC"
+            }
+        }
+        let df = DateFormatter()
+        df.dateFormat = "MM-dd HH:mm"
+        return "Fetched " + df.string(from: Date(timeIntervalSince1970: q.updatedAt))
+    }
 
     var body: some View {
         NavigationStack {
@@ -142,23 +159,18 @@ struct WatchlistView: View {
                         }
                     } else {
                         ForEach(store.items) { item in
-                            Button {
-                                openStock(item.symbol)
-                            } label: {
+                            Button { openStock(item.symbol) } label: {
                                 HStack {
-                                    VStack(alignment: .leading, spacing: 4) {
+                                    VStack(alignment: .leading, spacing: 3) {
                                         Text(item.symbol).font(.headline)
                                         if let q = store.quotes[item.symbol] {
-                                            Text(Date(timeIntervalSince1970: q.updatedAt), style: .time)
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
+                                            Text(quoteTimeLabel(q)).font(.caption2).foregroundStyle(.secondary)
                                         }
                                     }
                                     Spacer()
                                     if let q = store.quotes[item.symbol] {
                                         VStack(alignment: .trailing, spacing: 4) {
-                                            Text(String(format: "$%.2f", q.price))
-                                                .font(.system(.headline, design: .rounded))
+                                            Text(String(format: "$%.2f", q.price)).font(.system(.headline, design: .rounded))
                                             if let pct = q.changePct {
                                                 Text(String(format: "%+.2f%%", pct))
                                                     .font(.caption.bold())
@@ -168,10 +180,7 @@ struct WatchlistView: View {
                                     } else {
                                         Text("—").foregroundStyle(.secondary)
                                     }
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .padding(.leading, 6)
+                                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary).padding(.leading, 6)
                                 }
                             }
                         }
@@ -185,37 +194,21 @@ struct WatchlistView: View {
             .navigationTitle(L10n.t("tab_watchlist"))
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    if !store.items.isEmpty {
-                        EditButton()
-                    }
+                    if !store.items.isEmpty { EditButton() }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     HStack {
-                        Button {
-                            Task { await store.refresh() }
-                        } label: {
-                            if store.isRefreshing {
-                                ProgressView()
-                            } else {
-                                Image(systemName: "arrow.clockwise")
-                            }
+                        Button { Task { await store.refresh() } } label: {
+                            if store.isRefreshing { ProgressView() } else { Image(systemName: "arrow.clockwise") }
                         }
                         .disabled(store.isRefreshing)
-                        Button { adding = true } label: {
-                            Image(systemName: "plus")
-                        }
+                        Button { adding = true } label: { Image(systemName: "plus") }
                     }
                 }
             }
-            .refreshable {
-                await store.refresh()
-            }
-            .task {
-                await store.refresh()
-            }
-            .sheet(isPresented: $adding) {
-                AddSymbolSheet(store: store, isPresented: $adding)
-            }
+            .refreshable { await store.refresh() }
+            .task { await store.refresh() }
+            .sheet(isPresented: $adding) { AddSymbolSheet(store: store, isPresented: $adding) }
         }
     }
 }
@@ -226,9 +219,7 @@ private struct AddSymbolSheet: View {
     @Binding var isPresented: Bool
     @State private var code = ""
 
-    private var symbol: String {
-        code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-    }
+    private var symbol: String { code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
     private var valid: Bool { store.isValidSymbol(symbol) }
     private var duplicate: Bool { store.items.contains { $0.symbol == symbol } }
 
@@ -240,27 +231,18 @@ private struct AddSymbolSheet: View {
                         .textInputAutocapitalization(.characters)
                         .autocorrectionDisabled()
                 } footer: {
-                    if duplicate {
-                        Text(L10n.t("already_added")).foregroundStyle(.orange)
-                    } else if !symbol.isEmpty && !valid {
-                        Text(L10n.t("invalid_symbol"))
-                    } else {
-                        Text(L10n.t("watchlist_footer"))
-                    }
+                    if duplicate { Text(L10n.t("already_added")).foregroundStyle(.orange) }
+                    else if !symbol.isEmpty && !valid { Text(L10n.t("invalid_symbol")) }
+                    else { Text(L10n.t("watchlist_footer")) }
                 }
             }
             .navigationTitle(L10n.t("add_symbol"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(L10n.t("cancel")) { isPresented = false }
-                }
+                ToolbarItem(placement: .cancellationAction) { Button(L10n.t("cancel")) { isPresented = false } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(L10n.t("add")) {
-                        store.add(symbol)
-                        isPresented = false
-                    }
-                    .disabled(!valid || duplicate)
+                    Button(L10n.t("add")) { store.add(symbol); isPresented = false }
+                        .disabled(!valid || duplicate)
                 }
             }
         }

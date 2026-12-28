@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import UserNotifications
 
 final class NotificationManager: ObservableObject {
@@ -53,7 +54,7 @@ final class NotificationManager: ObservableObject {
         center.removePendingNotificationRequests(withIdentifiers: [identifier])
         let content = UNMutableNotificationContent()
         content.title = "NorthStar Lab"
-        content.body = "Your daily market structure research and watchlist update is ready."
+        content.body = "Daily market structure research and watchlist check-in."
         content.sound = .default
         var comps = DateComponents()
         comps.hour = 16

@@ -1,73 +1,85 @@
 import SwiftUI
 
+struct ShareItem: Identifiable {
+    let id = UUID()
+    let url: URL
+}
+
 @MainActor
 struct ContentView: View {
     @EnvironmentObject var appState: AppState
-    @State private var shareURL: URL?
+    @State private var shareItem: ShareItem?
 
     var body: some View {
         TabView(selection: $appState.selectedTab) {
-            NavigationStack {
-                researchView
-                    .navigationTitle(L10n.t("tab_research"))
-                    .navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .navigationBarLeading) {
-                            Button {
-                                appState.webModel.load(WebViewModel.home)
-                            } label: {
-                                Label(L10n.t("home"), systemImage: "house")
-                            }
-                        }
-                        ToolbarItem(placement: .navigationBarTrailing) {
-                            Button {
-                                shareURL = appState.webModel.webView.url ?? appState.webModel.target
-                            } label: {
-                                Image(systemName: "square.and.arrow.up")
-                            }
-                            .disabled(appState.webModel.isLoading || appState.webModel.failed)
-                        }
-                    }
-            }
-            .tabItem { Label(L10n.t("tab_research"), systemImage: "chart.line.uptrend.xyaxis") }
-            .tag(AppState.Tab.research)
+            ResearchTab(model: appState.webModel, onShare: { url in shareItem = ShareItem(url: url) })
+                .tabItem { Label(L10n.t("tab_research"), systemImage: "chart.line.uptrend.xyaxis") }
+                .tag(AppState.Tab.research)
 
             WatchlistView { symbol in
-                appState.openSymbol(symbol)
+                appState.openPublicStock(symbol)
             }
             .tabItem { Label(L10n.t("tab_watchlist"), systemImage: "star") }
             .tag(AppState.Tab.watchlist)
 
-            ProfileView()
-                .tabItem { Label(L10n.t("tab_profile"), systemImage: "person") }
-                .tag(AppState.Tab.profile)
+            ProfileView(onSignIn: {
+                appState.openSignIn()
+            })
+            .tabItem { Label(L10n.t("tab_profile"), systemImage: "person") }
+            .tag(AppState.Tab.profile)
         }
-        .sheet(item: $shareURL) { url in
-            ActivitySheet(items: [url])
+        .sheet(item: $shareItem) { item in
+            ActivitySheet(items: [item.url])
         }
     }
+}
 
-    private var researchView: some View {
-        ZStack(alignment: .top) {
-            WebViewContainer(model: appState.webModel)
-            if appState.webModel.failed {
-                VStack(spacing: 16) {
-                    Image(systemName: "wifi.exclamationmark").font(.system(size: 42)).foregroundStyle(.secondary)
-                    Text(L10n.t("load_failed")).font(.headline)
-                    Text(L10n.t("check_network"))
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 24)
-                    Button(L10n.t("retry")) { appState.webModel.load(appState.webModel.target) }
-                        .buttonStyle(.borderedProminent)
+// B3: 独立子视图用 @ObservedObject 直接观察 WebViewModel，进度/重试/分享实时刷新
+@MainActor
+struct ResearchTab: View {
+    @ObservedObject var model: WebViewModel
+    let onShare: (URL) -> Void
+
+    var body: some View {
+        NavigationStack {
+            ZStack(alignment: .top) {
+                WebViewContainer(model: model)
+                if model.failed {
+                    VStack(spacing: 16) {
+                        Image(systemName: "wifi.exclamationmark").font(.system(size: 42)).foregroundStyle(.secondary)
+                        Text(L10n.t("load_failed")).font(.headline)
+                        Text(L10n.t("check_network"))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 24)
+                        Button(L10n.t("retry")) { model.reloadOrRetry() }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    .padding()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(uiColor: .systemBackground))
+                } else if model.isLoading {
+                    ProgressView(value: model.progress)
+                        .progressViewStyle(.linear)
                 }
-                .padding()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(uiColor: .systemBackground))
-            } else if appState.webModel.isLoading {
-                ProgressView(value: appState.webModel.progress)
-                    .progressViewStyle(.linear)
+            }
+            .navigationTitle(L10n.t("tab_research"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button { model.load(WebViewModel.home) } label: {
+                        Label(L10n.t("home"), systemImage: "house")
+                    }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        onShare(model.webView.url ?? model.target)
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .disabled(model.isLoading || model.failed)
+                }
             }
         }
     }

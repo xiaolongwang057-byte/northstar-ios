@@ -12,8 +12,17 @@ final class AppState: ObservableObject {
         selectedTab = .research
     }
 
-    func openSymbol(_ symbol: String) {
-        if let url = URL(string: "https://app.xuanduzhixuan.com/m/#/s/\(symbol)") {
+    func openPublicStock(_ symbol: String) {
+        let s = symbol.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: ".-"))
+        guard !s.isEmpty, s.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return }
+        if let url = URL(string: "https://app.xuanduzhixuan.com/chan/s/\(s)/") {
+            openResearch(url: url)
+        }
+    }
+
+    func openSignIn() {
+        if let url = URL(string: "https://app.xuanduzhixuan.com/m/#/login") {
             openResearch(url: url)
         }
     }

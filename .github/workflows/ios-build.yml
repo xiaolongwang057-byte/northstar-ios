@@ -1,7 +1,5 @@
 name: iOS Build
 on:
-  push:
-    branches: [main, release-prep-20261228]
   workflow_dispatch:
 
 jobs:
@@ -13,10 +11,9 @@ jobs:
       - name: Install XcodeGen
         run: brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
       - name: Generate Xcode Project
-        run: xcodegen generate --spec project.yml
-      - name: Show Build Settings
         run: |
-          xcodebuild -project NorthStar.xcodeproj -scheme NorthStar -showBuildSettings | grep -E "PRODUCT_BUNDLE_IDENTIFIER|IPHONEOS_DEPLOYMENT_TARGET|SWIFT_VERSION" || true
+          xcodegen generate --spec project.yml
+          test -f NorthStar.xcodeproj/xcshareddata/xcschemes/NorthStar.xcscheme
       - name: Build (unsigned device)
         run: |
           xcodebuild build \
@@ -40,11 +37,7 @@ jobs:
         run: |
           APP_PATH=$(find build/DerivedData/Build/Products -name "NorthStar.app" -maxdepth 3 -type d | head -n 1)
           echo "APP_PATH=$APP_PATH"
-          ls -la "$APP_PATH"
-          if [ ! -f "$APP_PATH/PrivacyInfo.xcprivacy" ]; then
-            echo "ERROR: PrivacyInfo.xcprivacy missing in app bundle!"
-            exit 1
-          fi
+          test -f "$APP_PATH/PrivacyInfo.xcprivacy"
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Info.plist"
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist"
           cd "$(dirname "$APP_PATH")"
