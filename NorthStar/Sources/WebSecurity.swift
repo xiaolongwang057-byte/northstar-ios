@@ -147,7 +147,7 @@ enum WebSecurity {
 enum WebNavPolicy {
     static func decide(url: URL?, navigationType: WKNavigationType, isMainFrame: Bool) -> WKNavigationActionPolicy {
         guard let url = url else { return .cancel }
-        let scheme = (url.scheme).lowercased()
+        let scheme = (url.scheme ?? "").lowercased()
         if scheme == "tel" || scheme == "mailto" {
             DispatchQueue.main.async { UIApplication.shared.open(url) }
             return .cancel
