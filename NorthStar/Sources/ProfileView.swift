@@ -5,6 +5,8 @@ import LocalAuthentication
 @MainActor
 struct ProfileView: View {
     let onSignIn: () -> Void
+    var onWebTokenSynced: ((String, String) -> Void)? = nil
+    @State private var showMembership = false
     @StateObject private var notifyMgr = NotificationManager.shared
     @State private var confirmClear = false
     @State private var confirmDelete = false
@@ -34,6 +36,26 @@ struct ProfileView: View {
                     }
                 } header: {
                     Text(L10n.t("notifications"))
+                }
+
+                Section {
+                    Button {
+                        showMembership = true
+                    } label: {
+                        HStack {
+                            Label("Membership", systemImage: "crown.fill")
+                            Spacer()
+                            Text("Pro")
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(Color.teal.opacity(0.18))
+                                .foregroundStyle(.teal)
+                                .clipShape(Capsule())
+                        }
+                    }
+                } header: {
+                    Text("NorthStar Pro")
                 }
 
                 Section {
@@ -75,6 +97,19 @@ struct ProfileView: View {
             }
             .navigationTitle(L10n.t("tab_profile"))
             .onAppear { notifyMgr.syncState() }
+            .sheet(isPresented: $showMembership) {
+                IAPPaywallView(
+                    onSyncWebLogin: { token, email in
+                        onWebTokenSynced?(token, email)
+                    },
+                    onOpenLoginPage: {
+                        showMembership = false
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                            onSignIn()
+                        }
+                    }
+                )
+            }
             .sheet(item: $activeWebPage) { page in
                 NavigationStack {
                     EmbeddedWebPage(url: page.url)

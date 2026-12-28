@@ -22,14 +22,42 @@ struct ContentView: View {
             .tabItem { Label(L10n.t("tab_watchlist"), systemImage: "star") }
             .tag(AppState.Tab.watchlist)
 
-            ProfileView(onSignIn: {
-                appState.openSignIn()
-            })
+            ProfileView(
+                onSignIn: {
+                    appState.openSignIn()
+                },
+                onWebTokenSynced: { token, email in
+                    syncWebLogin(token: token, email: email)
+                }
+            )
             .tabItem { Label(L10n.t("tab_profile"), systemImage: "person") }
             .tag(AppState.Tab.profile)
         }
         .sheet(item: $shareItem) { item in
             ActivitySheet(items: [item.url])
+        }
+    }
+}
+
+extension ContentView {
+    private func syncWebLogin(token: String, email: String) {
+        guard let tData = try? JSONSerialization.data(withJSONObject: [token]),
+              let tRaw = String(data: tData, encoding: .utf8) else { return }
+        let tEnc = String(tRaw.dropFirst().dropLast())
+        guard let eData = try? JSONSerialization.data(withJSONObject: [email]),
+              let eRaw = String(data: eData, encoding: .utf8) else { return }
+        let eEnc = String(eRaw.dropFirst().dropLast())
+        let js = """
+        try {
+          localStorage.setItem('ns_app_token', \(tEnc));
+          localStorage.setItem('ns_app_email', \(eEnc));
+          localStorage.setItem('ns_login_method', 'email');
+        } catch (e) {}
+        """
+        appState.webModel.webView.evaluateJavaScript(js) { _, _ in
+            DispatchQueue.main.async {
+                appState.webModel.webView.reload()
+            }
         }
     }
 }
