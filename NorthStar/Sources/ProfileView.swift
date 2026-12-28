@@ -34,6 +34,8 @@ struct ProfileView: View {
                 }
 
                 Section(L10n.t("account")) {
+                    Button { activeWebPage = EmbeddedPage(title: "Sign in / Account", url: WebViewModel.loginPage) } label: { Label("Sign in to NorthStar", systemImage: "person.crop.circle.badge.checkmark") }
+
                     Button(role: .destructive) {
                         confirmDelete = true
                     } label: {

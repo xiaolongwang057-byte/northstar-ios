@@ -4,7 +4,8 @@ import Combine
 
 @MainActor
 final class WebViewModel: ObservableObject {
-    static let home = URL(string: "https://app.xuanduzhixuan.com/m/")!
+    static let home = URL(string: "https://app.xuanduzhixuan.com/chan/s/aapl/")!
+    static let loginPage = URL(string: "https://app.xuanduzhixuan.com/m/")!
     @Published var isLoading = true
     @Published var progress: Double = 0
     @Published var failed = false
@@ -31,7 +32,7 @@ final class WebViewModel: ObservableObject {
               var a = links[i];
               var href = (a.getAttribute('href') || '').toLowerCase();
               var txt = (a.innerText || '').trim().toLowerCase();
-              if (href.indexOf('paypal.com') >= 0 || href.indexOf('/checkout') >= 0 ||
+              if (href.indexOf('paypal.com') >= 0 || href.indexOf('/checkout') >= 0 || href.indexOf('/pricing') >= 0 || href.indexOf('/pay') >= 0 ||
                   txt.indexOf('view membership plans') >= 0 || txt.indexOf('upgrade to pro') >= 0 ||
                   txt.indexOf('buy now') >= 0 || txt.indexOf('subscribe now') >= 0) {
                 a.style.display = 'none';
