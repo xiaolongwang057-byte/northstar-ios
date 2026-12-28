@@ -6,7 +6,7 @@ import UIKit
 struct WebViewContainer: UIViewRepresentable {
     @ObservedObject var model: WebViewModel
 
-    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeCoordinator() -> Coordinator { Coordinator(model: model) }
 
     func makeUIView(context: Context) -> WKWebView {
         let wv = model.webView
@@ -24,108 +24,101 @@ struct WebViewContainer: UIViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
-        private let parent: WebViewContainer
+        private let model: WebViewModel
         private var progressObservation: NSKeyValueObservation?
 
-        init(_ parent: WebViewContainer) { self.parent = parent }
+        init(model: WebViewModel) {
+            self.model = model
+            super.init()
+        }
 
         func observeProgress(_ wv: WKWebView) {
             progressObservation = wv.observe(\.estimatedProgress, options: [.new]) { [weak self] webView, _ in
                 Task { @MainActor in
-                    self?.parent.model.progress = webView.estimatedProgress
+                    self?.model.progress = webView.estimatedProgress
                 }
             }
         }
 
         @objc func refresh() {
-            let model = parent.model
-            if model.webView.reload() == nil { model.load(model.target) }
+            if model.webView.reload() == nil {
+                model.load(model.target)
+            }
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-            parent.model.failed = false
-            parent.model.isLoading = true
-        }
-
-        private func finishLoading(failed: Bool) {
-            let model = parent.model
-            model.webView.scrollView.refreshControl?.endRefreshing()
-            model.isLoading = false
-            model.failed = failed
+            Task { @MainActor in
+                model.failed = false
+                model.isLoading = true
+            }
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            finishLoading(failed: false)
+            Task { @MainActor in
+                model.webView.scrollView.refreshControl?.endRefreshing()
+                model.isLoading = false
+                model.failed = false
+            }
         }
 
         private func handleFailure(_ error: Error) {
             let failure = error as NSError
-            if failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled {
-                if !parent.model.webView.isLoading { finishLoading(failed: parent.model.failed) }
-                return
+            Task { @MainActor in
+                model.webView.scrollView.refreshControl?.endRefreshing()
+                model.isLoading = false
+                if failure.domain == NSURLErrorDomain && failure.code == NSURLErrorCancelled {
+                    return
+                }
+                model.failed = true
             }
-            finishLoading(failed: true)
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
             handleFailure(error)
         }
 
-        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
-                     withError error: Error) {
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             handleFailure(error)
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-            if let url = webView.url { parent.model.target = url }
-            finishLoading(failed: true)
-        }
-
-        func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
-                     decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-            if response.isForMainFrame, let http = response.response as? HTTPURLResponse,
-               http.statusCode >= 400 {
-                // Keep the original target: HTTP responses can omit the stock fragment.
-                finishLoading(failed: true)
-                decisionHandler(.cancel)
-            } else {
-                decisionHandler(.allow)
+            Task { @MainActor in
+                if let url = webView.url { model.target = url }
+                model.failed = true
+                model.isLoading = false
             }
         }
 
-        // External hosts (Play store, PayPal, docs, social) open in Safari,
-        // keeping the app shell on our own domain.
         func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             guard let url = navigationAction.request.url else {
-                decisionHandler(.allow); return
+                decisionHandler(.allow)
+                return
             }
-            if url.scheme == "tel" || url.scheme == "mailto" {
+            let scheme = (url.scheme ?? "").lowercased()
+            if scheme == "tel" || scheme == "mailto" {
                 UIApplication.shared.open(url)
-                decisionHandler(.cancel); return
+                decisionHandler(.cancel)
+                return
             }
-            if let host = url.host,
-               !host.hasSuffix("xuanduzhixuan.com"),
-               navigationAction.navigationType == .linkActivated {
-                UIApplication.shared.open(url)
-                decisionHandler(.cancel); return
-            }
-            if navigationAction.targetFrame?.isMainFrame == true { parent.model.target = url }
-            decisionHandler(.allow)
-        }
-
-        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
-                     for navigationAction: WKNavigationAction,
-                     windowFeatures: WKWindowFeatures) -> WKWebView? {
-            // target=_blank: open in same webview if ours, else externally
-            if let url = navigationAction.request.url {
-                if let host = url.host, host.hasSuffix("xuanduzhixuan.com") {
-                    webView.load(URLRequest(url: url))
-                } else {
-                    UIApplication.shared.open(url)
+            let host = (url.host ?? "").lowercased()
+            let isOurs = host == "xuanduzhixuan.com" || host.hasSuffix(".xuanduzhixuan.com")
+            if isOurs {
+                if navigationAction.targetFrame?.isMainFrame == true {
+                    Task { @MainActor in self.model.target = url }
                 }
+                decisionHandler(.allow)
+                return
             }
-            return nil
+            // Non-owned hosts: never auto-open external payment pages from web links in Reader mode
+            if host.contains("paypal.") {
+                decisionHandler(.cancel)
+                return
+            }
+            if navigationAction.navigationType == .linkActivated {
+                UIApplication.shared.open(url)
+            }
+            decisionHandler(.cancel)
         }
     }
 }

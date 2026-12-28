@@ -1,26 +1,56 @@
 name: iOS Build
 on:
   push:
-    branches: [main]
+    branches: [main, release-prep-20261228]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: macos-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
-        run: brew install xcodegen
-      - name: Generate project
+        run: brew list xcodegen >/dev/null 2>&1 || brew install xcodegen
+      - name: Generate Xcode Project
         run: xcodegen generate --spec project.yml
-      - name: Select Xcode
-        run: sudo xcode-select -s /Applications/Xcode.app
-      - name: Build (unsigned)
+      - name: Show Build Settings
+        run: |
+          xcodebuild -project NorthStar.xcodeproj -scheme NorthStar -showBuildSettings | grep -E "PRODUCT_BUNDLE_IDENTIFIER|IPHONEOS_DEPLOYMENT_TARGET|SWIFT_VERSION" || true
+      - name: Build (unsigned device)
         run: |
           xcodebuild build \
             -project NorthStar.xcodeproj \
             -scheme NorthStar \
             -configuration Release \
+            -sdk iphoneos \
             -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             COMPILER_INDEX_STORE_ENABLE=NO
+      - name: Archive (unsigned)
+        run: |
+          xcodebuild archive \
+            -project NorthStar.xcodeproj \
+            -scheme NorthStar \
+            -configuration Release \
+            -archivePath build/NorthStar.xcarchive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+      - name: Verify bundle contents & package .app
+        run: |
+          APP_PATH=$(find build/DerivedData/Build/Products -name "NorthStar.app" -maxdepth 3 -type d | head -n 1)
+          echo "APP_PATH=$APP_PATH"
+          ls -la "$APP_PATH"
+          if [ ! -f "$APP_PATH/PrivacyInfo.xcprivacy" ]; then
+            echo "ERROR: PrivacyInfo.xcprivacy missing in app bundle!"
+            exit 1
+          fi
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP_PATH/Info.plist"
+          cd "$(dirname "$APP_PATH")"
+          zip -r "$GITHUB_WORKSPACE/NorthStar-unsigned-app.zip" "$(basename "$APP_PATH")"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NorthStar-unsigned-app
+          path: NorthStar-unsigned-app.zip
+          retention-days: 7

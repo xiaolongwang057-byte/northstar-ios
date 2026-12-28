@@ -1,128 +1,266 @@
-import Foundation
 import SwiftUI
+import Combine
 
-private struct Stock: Identifiable, Codable {
+struct WatchlistItem: Identifiable, Codable {
     let symbol: String
-    let name: String
     var id: String { symbol }
 }
 
-private final class Watchlist: ObservableObject {
-    private static let key = "northstar.localWatchlist"
-    @Published private(set) var stocks: [Stock] {
-        didSet {
-            if let data = try? JSONEncoder().encode(stocks) {
-                UserDefaults.standard.set(data, forKey: Self.key)
-            }
+struct CachedQuote: Codable {
+    let symbol: String
+    let price: Double
+    let prevClose: Double?
+    let changePct: Double?
+    let updatedAt: TimeInterval
+}
+
+private struct QuoteResponse: Codable {
+    let code: Int?
+    let data: QuoteData?
+}
+private struct QuoteData: Codable {
+    let symbol: String?
+    let price: Double?
+    let prev_close: Double?
+    let change_pct: Double?
+}
+
+@MainActor
+final class WatchlistStore: ObservableObject {
+    @Published private(set) var items: [WatchlistItem] = []
+    @Published private(set) var quotes: [String: CachedQuote] = [:]
+    @Published var isRefreshing = false
+    @Published var lastOnline = true
+
+    private let defaultsKey = "northstar.watchlist.symbols.v2"
+    private let cacheFileURL: URL = {
+        let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first!
+        return dir.appendingPathComponent("northstar_watchlist_quotes.json")
+    }()
+
+    init() {
+        loadLocal()
+    }
+
+    func loadLocal() {
+        if let arr = UserDefaults.standard.stringArray(forKey: defaultsKey) {
+            items = arr.map { WatchlistItem(symbol: $0) }
+        } else {
+            items = [WatchlistItem(symbol: "AAPL"), WatchlistItem(symbol: "NVDA"), WatchlistItem(symbol: "MSFT")]
+            persistItems()
+        }
+        if let data = try? Data(contentsOf: cacheFileURL),
+           let cached = try? JSONDecoder().decode([String: CachedQuote].self, from: data) {
+            quotes = cached
         }
     }
 
-    init() {
-        let data = UserDefaults.standard.data(forKey: Self.key) ?? Data()
-        stocks = (try? JSONDecoder().decode([Stock].self, from: data)) ?? []
+    private func persistItems() {
+        UserDefaults.standard.set(items.map { $0.symbol }, forKey: defaultsKey)
     }
 
-    func add(_ stock: Stock) { stocks.append(stock) }
-    func delete(_ stock: Stock) { stocks.removeAll { $0.id == stock.id } }
-    func moveToTop(_ stock: Stock) {
-        stocks = [stock] + stocks.filter { $0.id != stock.id }
+    private func persistQuotes() {
+        if let data = try? JSONEncoder().encode(quotes) {
+            try? data.write(to: cacheFileURL, options: [.atomic])
+        }
+    }
+
+    func add(_ symbol: String) {
+        let s = symbol.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard isValidSymbol(s), !items.contains(where: { $0.symbol == s }) else { return }
+        items.append(WatchlistItem(symbol: s))
+        persistItems()
+        Task { await refresh() }
+    }
+
+    func delete(at offsets: IndexSet) {
+        items.remove(atOffsets: offsets)
+        persistItems()
+    }
+
+    func move(from source: IndexSet, to destination: Int) {
+        items.move(fromOffsets: source, toOffset: destination)
+        persistItems()
+    }
+
+    func isValidSymbol(_ s: String) -> Bool {
+        return s.range(of: "^[A-Z][A-Z0-9.-]{0,9}$", options: .regularExpression) != nil
+    }
+
+    func refresh() async {
+        if items.isEmpty || isRefreshing { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        var gotAny = false
+        for item in items {
+            guard let url = URL(string: "https://app.xuanduzhixuan.com/api/quote?symbol=\(item.symbol)") else { continue }
+            do {
+                let (data, response) = try await URLSession.shared.data(from: url)
+                guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { continue }
+                if let qr = try? JSONDecoder().decode(QuoteResponse.self, from: data),
+                   qr.code == 0, let qd = qr.data, let price = qd.price {
+                    quotes[item.symbol] = CachedQuote(
+                        symbol: item.symbol, price: price, prevClose: qd.prev_close,
+                        changePct: qd.change_pct, updatedAt: Date().timeIntervalSince1970
+                    )
+                    gotAny = true
+                }
+            } catch {
+                // keep cached value on network failure
+            }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+        if gotAny {
+            lastOnline = true
+            persistQuotes()
+        } else {
+            lastOnline = false
+        }
     }
 }
 
+@MainActor
 struct WatchlistView: View {
     let openStock: (String) -> Void
-    @StateObject private var list = Watchlist()
+    @StateObject private var store = WatchlistStore()
     @State private var adding = false
 
     var body: some View {
         NavigationStack {
             List {
-                if list.stocks.isEmpty {
-                    Button { adding = true } label: {
-                        Label("添加第一只自选股", systemImage: "star")
-                    }
-                } else {
+                if !store.lastOnline {
                     Section {
-                        ForEach(list.stocks) { stock in
-                            Button { openStock(stock.symbol) } label: {
+                        Label(L10n.t("offline_note"), systemImage: "wifi.slash")
+                            .font(.footnote)
+                            .foregroundStyle(.orange)
+                    }
+                }
+                Section {
+                    if store.items.isEmpty {
+                        Button { adding = true } label: {
+                            Label(L10n.t("add_first"), systemImage: "star")
+                        }
+                    } else {
+                        ForEach(store.items) { item in
+                            Button {
+                                openStock(item.symbol)
+                            } label: {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 4) {
-                                        Text(stock.symbol).font(.headline)
-                                        Text(stock.name).foregroundStyle(.secondary)
+                                        Text(item.symbol).font(.headline)
+                                        if let q = store.quotes[item.symbol] {
+                                            Text(Date(timeIntervalSince1970: q.updatedAt), style: .time)
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                        }
                                     }
                                     Spacer()
-                                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                                    if let q = store.quotes[item.symbol] {
+                                        VStack(alignment: .trailing, spacing: 4) {
+                                            Text(String(format: "$%.2f", q.price))
+                                                .font(.system(.headline, design: .rounded))
+                                            if let pct = q.changePct {
+                                                Text(String(format: "%+.2f%%", pct))
+                                                    .font(.caption.bold())
+                                                    .foregroundStyle(pct >= 0 ? Color.green : Color.red)
+                                            }
+                                        }
+                                    } else {
+                                        Text("—").foregroundStyle(.secondary)
+                                    }
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .padding(.leading, 6)
                                 }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button("删除", role: .destructive) { list.delete(stock) }
-                                Button("置顶") { list.moveToTop(stock) }.tint(.blue)
                             }
                         }
-                    } footer: {
-                        Text("仅保存在本机。左滑可置顶或删除，点击查看在线研究。")
+                        .onDelete(perform: store.delete)
+                        .onMove(perform: store.move)
                     }
+                } footer: {
+                    Text(L10n.t("watchlist_footer"))
                 }
             }
-            .navigationTitle("自选股")
+            .navigationTitle(L10n.t("tab_watchlist"))
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    if !store.items.isEmpty {
+                        EditButton()
+                    }
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button { adding = true } label: {
-                        Label("添加自选股", systemImage: "plus")
+                    HStack {
+                        Button {
+                            Task { await store.refresh() }
+                        } label: {
+                            if store.isRefreshing {
+                                ProgressView()
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                            }
+                        }
+                        .disabled(store.isRefreshing)
+                        Button { adding = true } label: {
+                            Image(systemName: "plus")
+                        }
                     }
                 }
             }
-            .sheet(isPresented: $adding) { AddStockView(list: list) }
+            .refreshable {
+                await store.refresh()
+            }
+            .task {
+                await store.refresh()
+            }
+            .sheet(isPresented: $adding) {
+                AddSymbolSheet(store: store, isPresented: $adding)
+            }
         }
     }
 }
 
-private struct AddStockView: View {
-    @ObservedObject var list: Watchlist
-    @Environment(\.dismiss) private var dismiss
+@MainActor
+private struct AddSymbolSheet: View {
+    @ObservedObject var store: WatchlistStore
+    @Binding var isPresented: Bool
     @State private var code = ""
-    @State private var name = ""
 
-    private var symbol: String { code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() }
-    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var valid: Bool {
-        symbol.range(of: "^[A-Z][A-Z0-9.-]{0,9}$", options: .regularExpression) != nil
+    private var symbol: String {
+        code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
     }
-    private var duplicate: Bool { list.stocks.contains { $0.symbol == symbol } }
+    private var valid: Bool { store.isValidSymbol(symbol) }
+    private var duplicate: Bool { store.items.contains { $0.symbol == symbol } }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("股票代码，如 AAPL", text: $code)
-                        .keyboardType(.asciiCapable)
+                    TextField(L10n.t("symbol_hint"), text: $code)
                         .textInputAutocapitalization(.characters)
                         .autocorrectionDisabled()
-                    TextField("股票名称，如苹果公司", text: $name)
                 } footer: {
                     if duplicate {
-                        Text("该代码已在自选股中。")
+                        Text(L10n.t("already_added")).foregroundStyle(.orange)
                     } else if !symbol.isEmpty && !valid {
-                        Text("代码以英文字母开头，可含数字、点和短横线，最多 10 位。")
+                        Text(L10n.t("invalid_symbol"))
                     } else {
-                        Text("名称由你填写，离线时也能添加和查看。")
+                        Text(L10n.t("watchlist_footer"))
                     }
                 }
             }
-            .navigationTitle("添加自选股")
+            .navigationTitle(L10n.t("add_symbol"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button(L10n.t("cancel")) { isPresented = false }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("添加") {
-                        list.add(Stock(symbol: symbol, name: trimmedName))
-                        dismiss()
+                    Button(L10n.t("add")) {
+                        store.add(symbol)
+                        isPresented = false
                     }
-                    .disabled(!valid || duplicate || trimmedName.isEmpty)
+                    .disabled(!valid || duplicate)
                 }
             }
         }
