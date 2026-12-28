@@ -164,5 +164,12 @@ struct EmbeddedWebPage: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
-    final class Coordinator: BaseWebNavDelegate {}
+    final class Coordinator: NSObject, WKNavigationDelegate {
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            decisionHandler(WebNavPolicy.decide(url: navigationAction.request.url,
+                                                navigationType: navigationAction.navigationType,
+                                                isMainFrame: navigationAction.targetFrame?.isMainFrame == true))
+        }
+    }
 }

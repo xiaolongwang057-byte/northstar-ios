@@ -13,10 +13,10 @@ final class AppState: ObservableObject {
     }
 
     func openPublicStock(_ symbol: String) {
-        let s = symbol.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let s = symbol.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().replacingOccurrences(of: ".", with: "-")
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: ".-"))
         guard !s.isEmpty, s.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return }
-        if let url = URL(string: "https://app.xuanduzhixuan.com/chan/s/\(s)/") {
+        if let url = URL(string: "https://app.xuanduzhixuan.com/structure/s/\(s)/") {
             openResearch(url: url)
         }
     }

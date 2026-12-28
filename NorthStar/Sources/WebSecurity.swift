@@ -3,12 +3,15 @@ import WebKit
 import UIKit
 
 enum WebSecurity {
+    // 使用 [.] 替代反斜杠转义，避免 Swift 字符串转义后产生非法 JSON 字符 \.
     static let contentBlockerJSON = """
     [
-      {"trigger":{"url-filter":"googletagmanager\\.com"},"action":{"type":"block"}},
-      {"trigger":{"url-filter":"google-analytics\\.com"},"action":{"type":"block"}},
-      {"trigger":{"url-filter":"googlesyndication\\.com"},"action":{"type":"block"}},
-      {"trigger":{"url-filter":"doubleclick\\.net"},"action":{"type":"block"}}
+      {"trigger":{"url-filter":"googletagmanager[.]com"},"action":{"type":"block"}},
+      {"trigger":{"url-filter":"google-analytics[.]com"},"action":{"type":"block"}},
+      {"trigger":{"url-filter":"googlesyndication[.]com"},"action":{"type":"block"}},
+      {"trigger":{"url-filter":"doubleclick[.]net"},"action":{"type":"block"}},
+      {"trigger":{"url-filter":"ns-track[.]js"},"action":{"type":"block"}},
+      {"trigger":{"url-filter":"site_stats/ev"},"action":{"type":"block"}}
     ]
     """
 
@@ -18,6 +21,7 @@ enum WebSecurity {
                 'a[href*="/download"],a[href*="/install"],a[href*="paypal.com"],a[href*="play.google.com"]' +
                 '{display:none!important;}';
       function injectStyle() {
+        if (!document.documentElement) return;
         if (!document.getElementById('ns-reader-style')) {
           var s = document.createElement('style');
           s.id = 'ns-reader-style';
@@ -38,6 +42,7 @@ enum WebSecurity {
       }
 
       function textMatchHide() {
+        if (!document.body) return;
         var buyWords = [
           'view membership plans', 'membership plans', 'view plans', 'upgrade to unlock',
           'upgrade to pro', 'upgrade to member', 'subscribe now', 'buy now', 'checkout now',
@@ -52,19 +57,16 @@ enum WebSecurity {
           for (var w = 0; w < buyWords.length; w++) {
             if (t.indexOf(buyWords[w]) >= 0) { el.style.display = 'none'; break; }
           }
-          // 隐藏「14-day free trial」外部试用引导链接（保留内部说明文字）
           var href = (el.getAttribute('href') || '').toLowerCase();
           if (href && (href.indexOf('/pricing') >= 0 || href.indexOf('#/subscribe') >= 0)) {
             el.style.display = 'none';
           }
         }
-        // 隐藏 Google 第三方登录 Tab（仅 App 内，规避 Guideline 4.8 强制 Sign in with Apple）
         var tabs = document.querySelectorAll('button, [role="tab"], a');
         for (var k = 0; k < tabs.length; k++) {
           var tt = (tabs[k].innerText || '').trim();
           if (tt === 'Google') { tabs[k].style.display = 'none'; }
         }
-        // 登录面板默认落在 Email（每次进入新的 login 文档均触发一次）
         if (location.hash.indexOf('#/login') === 0 && !document.body.getAttribute('data-ns-email-init')) {
           for (var m = 0; m < tabs.length; m++) {
             var et = (tabs[m].innerText || '').trim();
@@ -75,30 +77,34 @@ enum WebSecurity {
             }
           }
         }
-        // 隐藏「添加到手机主屏幕」网页横幅
-        var ds = document.querySelectorAll('div, aside');
-        for (var d = 0; d < ds.length; d++) {
-          var dt = (ds[d].innerText || '').trim().toLowerCase();
-          if (dt.indexOf('add to home screen') >= 0 && dt.length < 140) {
-            ds[d].style.display = 'none';
-          }
-        }
+      }
+
+      var debounceTimer = null;
+      function scheduleDomScan() {
+        if (debounceTimer) return;
+        debounceTimer = setTimeout(function() {
+          debounceTimer = null;
+          textMatchHide();
+        }, 200);
       }
 
       function tick() { guardHash(); textMatchHide(); }
+
       window.addEventListener('hashchange', function() {
         guardHash();
-        document.body.removeAttribute('data-ns-email-init');
+        if (document.body) { document.body.removeAttribute('data-ns-email-init'); }
         tick();
       });
-      if (document.body) {
-        var obs = new MutationObserver(function() { textMatchHide(); });
+
+      function startObserver() {
+        if (!document.body) return;
+        var obs = new MutationObserver(function() { scheduleDomScan(); });
         obs.observe(document.body, { childList: true, subtree: true });
+      }
+      if (document.body) {
+        startObserver();
       } else {
-        document.addEventListener('DOMContentLoaded', function() {
-          var obs = new MutationObserver(function() { textMatchHide(); });
-          obs.observe(document.body, { childList: true, subtree: true });
-        });
+        document.addEventListener('DOMContentLoaded', startObserver);
       }
       tick();
       setInterval(tick, 1500);
@@ -119,10 +125,14 @@ enum WebSecurity {
 
     static func installContentBlocker(on webView: WKWebView, completion: (() -> Void)? = nil) {
         WKContentRuleListStore.default()?.compileContentRuleList(
-            forIdentifier: "NorthStarNoTrackingV2",
+            forIdentifier: "NorthStarNoTrackingV3",
             encodedContentRuleList: contentBlockerJSON
-        ) { ruleList, _ in
+        ) { ruleList, error in
             DispatchQueue.main.async {
+                if let err = error {
+                    print("[WebSecurity] ContentRuleList compile error: \(err.localizedDescription)")
+                    assertionFailure("ContentRuleList compile failed: \(err.localizedDescription)")
+                }
                 if let ruleList = ruleList {
                     webView.configuration.userContentController.add(ruleList)
                 }
@@ -132,49 +142,40 @@ enum WebSecurity {
     }
 }
 
-final class BaseWebNavDelegate: NSObject, WKNavigationDelegate {
-    override init() { super.init() }
-
-    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
-                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        guard let url = navigationAction.request.url else {
-            decisionHandler(.cancel)
-            return
-        }
-        let scheme = (url.scheme ?? "").lowercased()
+// 用组合/静态策略函数替代继承，避免 final 继承错误及协议方法分发差异
+enum WebNavPolicy {
+    static func decide(url: URL?, navigationType: WKNavigationType, isMainFrame: Bool) -> WKNavigationActionPolicy {
+        guard let url = url else { return .cancel }
+        let scheme = (url.scheme).lowercased()
         if scheme == "tel" || scheme == "mailto" {
             DispatchQueue.main.async { UIApplication.shared.open(url) }
-            decisionHandler(.cancel)
-            return
+            return .cancel
         }
         if scheme != "http" && scheme != "https" {
-            decisionHandler(.cancel)
-            return
+            return .cancel
         }
-        let host = (url.host ?? "").lowercased()
+        let host = url.host?.lowercased() ?? ""
         let isOurs = host == "xuanduzhixuan.com" || host.hasSuffix(".xuanduzhixuan.com")
-        let path = (url.path ?? "").lowercased()
+        let path = url.path.lowercased()
         let frag = (url.fragment ?? "").lowercased()
 
-        // 原生层拦截购买、定价、下载页路径与订阅 hash（不依赖 JS 加载时机）
         let isBlockedPath = path.contains("/pricing") || path.contains("/checkout") ||
                             path.hasPrefix("/pay") || path.contains("/download") || path.contains("/install")
-        let isBlockedHash = frag.hasPrefix("/subscribe") || frag.hasPrefix("#/subscribe") || frag.hasPrefix("#/pay") || frag.hasPrefix("/pay")
-        if isOurs && navigationAction.targetFrame?.isMainFrame == true && (isBlockedPath || isBlockedHash) {
-            decisionHandler(.cancel)
-            return
+        let isBlockedHash = frag.hasPrefix("/subscribe") || frag.hasPrefix("#/subscribe") ||
+                            frag.hasPrefix("#/pay") || frag.hasPrefix("/pay")
+
+        if isMainFrame && (isBlockedPath || isBlockedHash) {
+            return .cancel
         }
         if isOurs {
-            decisionHandler(.allow)
-            return
+            return .allow
         }
         if host.contains("paypal.") || host.contains("play.google.com") {
-            decisionHandler(.cancel)
-            return
+            return .cancel
         }
-        if navigationAction.navigationType == .linkActivated {
+        if navigationType == .linkActivated {
             DispatchQueue.main.async { UIApplication.shared.open(url) }
         }
-        decisionHandler(.cancel)
+        return .cancel
     }
 }

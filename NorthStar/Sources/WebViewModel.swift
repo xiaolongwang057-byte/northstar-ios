@@ -3,18 +3,19 @@ import WebKit
 import Combine
 
 final class WebViewModel: ObservableObject {
-    static let home = URL(string: "https://app.xuanduzhixuan.com/chan/s/aapl/")!
+    static let home = URL(string: "https://app.xuanduzhixuan.com/structure/s/aapl/")!
     static let loginPage = URL(string: "https://app.xuanduzhixuan.com/m/")!
 
     @Published var isLoading = true
     @Published var progress: Double = 0
     @Published var failed = false
+    @Published var isHttp404 = false
     let webView: WKWebView
     var target: URL = WebViewModel.home
     private var pendingInitial: URL?
     private var blockerReady = false
     private var initialLoaded = false
-    private var progressObs: NSKeyValueObservation?
+    private var observations: [NSKeyValueObservation] = []
 
     init() {
         let config = WebSecurity.makeBaseConfiguration()
@@ -23,15 +24,20 @@ final class WebViewModel: ObservableObject {
         wv.allowsBackForwardNavigationGestures = true
         wv.scrollView.alwaysBounceVertical = true
         self.webView = wv
-        self.progressObs = wv.observe(\.estimatedProgress, options: [.new]) { [weak self] view, _ in
-            let p = view.estimatedProgress
-            DispatchQueue.main.async { self?.progress = p }
-        }
+        self.observations = [
+            wv.observe(\.isLoading, options: [.new]) { [weak self] view, _ in
+                let loading = view.isLoading
+                DispatchQueue.main.async { self?.isLoading = loading }
+            },
+            wv.observe(\.estimatedProgress, options: [.new]) { [weak self] view, _ in
+                let p = view.estimatedProgress
+                DispatchQueue.main.async { self?.progress = p }
+            }
+        ]
         WebSecurity.installContentBlocker(on: wv) { [weak self] in
             self?.blockerReady = true
             self?.flushInitialIfReady()
         }
-        // 兜底超时：2.5 秒内规则回调未到也正常放行加载，绝不卡空白
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
             guard let self = self else { return }
             self.blockerReady = true
@@ -50,48 +56,46 @@ final class WebViewModel: ObservableObject {
         initialLoaded = true
         pendingInitial = nil
         target = url
-        isLoading = true
         failed = false
+        isHttp404 = false
         webView.load(URLRequest(url: url, cachePolicy: .reloadRevalidatingCacheData))
     }
 
     func load(_ url: URL) {
         target = url
-        pendingInitial = url
-        initialLoaded = true
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
-            self.isLoading = true
             self.failed = false
+            self.isHttp404 = false
             self.webView.load(URLRequest(url: url, cachePolicy: .reloadRevalidatingCacheData))
         }
     }
 
     func reloadOrRetry() {
-        if failed {
-            let u = target
-            load(u)
-        } else {
-            if webView.reload() != nil { return }
-            load(target)
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.failed = false
+            self.isHttp404 = false
+            let req = URLRequest(url: self.target, cachePolicy: .reloadRevalidatingCacheData)
+            self.webView.load(req)
         }
     }
 
-    func markStarted(targetURL: URL?) {
-        if let u = targetURL { target = u }
-        failed = false
-        isLoading = true
+    func markFailed(domain: String, code: Int) {
+        DispatchQueue.main.async {
+            // 忽略取消 (-999) 与 WebKit 策略拦截中断 (102)
+            if domain == NSURLErrorDomain && code == NSURLErrorCancelled { return }
+            if domain == "WebKitErrorDomain" && code == 102 { return }
+            self.isLoading = false
+            self.isHttp404 = (domain == "HTTP" && code == 404)
+            self.failed = true
+        }
     }
 
-    func markFinished() {
-        isLoading = false
-        failed = false
-    }
-
-    func markFailed(code: Int) {
-        isLoading = false
-        if code != NSURLErrorCancelled {
-            failed = true
+    func markFinishedSuccess() {
+        DispatchQueue.main.async {
+            self.failed = false
+            self.isHttp404 = false
         }
     }
 }

@@ -14,84 +14,88 @@ struct WebViewContainer: UIViewRepresentable {
         let refresh = UIRefreshControl()
         refresh.addTarget(context.coordinator, action: #selector(Coordinator.handleRefresh), for: .valueChanged)
         wv.scrollView.refreshControl = refresh
-        context.coordinator.observeProgress(wv)
+        model.loadInitialIfNeeded()
         return wv
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
-    final class Coordinator: BaseWebNavDelegate, WKUIDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         private let model: WebViewModel
-        private var progressObservation: NSKeyValueObservation?
 
         init(model: WebViewModel) {
             self.model = model
             super.init()
         }
 
-        func observeProgress(_ wv: WKWebView) {
-            progressObservation?.invalidate()
-            progressObservation = wv.observe(\.estimatedProgress, options: [.new]) { [weak self] view, _ in
-                let p = view.estimatedProgress
-                DispatchQueue.main.async { self?.model.progress = p }
-            }
-        }
-
         @objc func handleRefresh() {
+            model.webView.scrollView.refreshControl?.endRefreshing()
             model.reloadOrRetry()
-            if !model.failed { model.webView.scrollView.refreshControl?.endRefreshing() }
         }
 
-        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-            DispatchQueue.main.async { self.model.markStarted(targetURL: webView.url) }
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            decisionHandler(WebNavPolicy.decide(url: navigationAction.request.url,
+                                                navigationType: navigationAction.navigationType,
+                                                isMainFrame: navigationAction.targetFrame?.isMainFrame == true))
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse,
+                     decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+            if navigationResponse.isForMainFrame,
+               let http = navigationResponse.response as? HTTPURLResponse,
+               http.statusCode == 404 {
+                DispatchQueue.main.async { self.model.markFailed(domain: "HTTP", code: 404) }
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             DispatchQueue.main.async {
                 webView.scrollView.refreshControl?.endRefreshing()
-                self.model.markFinished()
+                self.model.markFinishedSuccess()
             }
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            let e = error as NSError
             DispatchQueue.main.async {
                 webView.scrollView.refreshControl?.endRefreshing()
-                self.model.markFailed(code: (error as NSError).code)
+                self.model.markFailed(domain: e.domain, code: e.code)
             }
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            let e = error as NSError
             DispatchQueue.main.async {
                 webView.scrollView.refreshControl?.endRefreshing()
-                self.model.markFailed(code: (error as NSError).code)
+                self.model.markFailed(domain: e.domain, code: e.code)
             }
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             DispatchQueue.main.async {
-                self.model.markFailed(code: -1)
+                self.model.markFailed(domain: "WebKitProcess", code: -1)
             }
         }
 
-        // M2: target="_blank" 链接在 App 内正常打开（外链走 Safari）
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                      for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-            if let url = navigationAction.request.url {
-                if navigationAction.targetFrame == nil {
-                    DispatchQueue.main.async {
-                        let host = (url.host ?? "").lowercased()
-                        if host == "xuanduzhixuan.com" || host.hasSuffix(".xuanduzhixuan.com") {
-                            webView.load(URLRequest(url: url))
-                        } else if !host.contains("paypal.") {
-                            UIApplication.shared.open(url)
-                        }
+            if navigationAction.targetFrame == nil, let url = navigationAction.request.url {
+                DispatchQueue.main.async {
+                    let host = (url.host ?? "").lowercased()
+                    if host == "xuanduzhixuan.com" || host.hasSuffix(".xuanduzhixuan.com") {
+                        webView.load(URLRequest(url: url))
+                    } else if !host.contains("paypal.") {
+                        UIApplication.shared.open(url)
                     }
                 }
             }
             return nil
         }
 
-        // M2: 支持网页 window.confirm（如画线删除确认）
         func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
                      initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
             DispatchQueue.main.async {

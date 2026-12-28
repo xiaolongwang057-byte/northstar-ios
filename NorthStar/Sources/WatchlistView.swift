@@ -129,7 +129,8 @@ struct WatchlistView: View {
 
     private func quoteTimeLabel(_ q: CachedQuote) -> String {
         if let ts = q.quoteTs {
-            let d = Self.tsFormatter.date(from: ts) ?? Self.tsFormatterPlain.date(from: ts)
+            let norm = ts.replacingOccurrences(of: "(\\.\\d{3})\\d+", with: "$1", options: .regularExpression)
+            let d = Self.tsFormatter.date(from: norm) ?? Self.tsFormatterPlain.date(from: norm)
             if let d = d {
                 let df = DateFormatter()
                 df.dateFormat = "MM-dd HH:mm"
