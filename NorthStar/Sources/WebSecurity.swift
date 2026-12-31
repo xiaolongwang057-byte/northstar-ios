@@ -66,7 +66,7 @@ enum WebSecurity {
         var tabs = document.querySelectorAll('button, [role="tab"], a');
         for (var k = 0; k < tabs.length; k++) {
           var tt = (tabs[k].innerText || '').trim();
-          if (tt === 'Google' || tt === 'Phone') { tabs[k].style.display = 'none'; }
+          var tl = tt.toLowerCase(); if (tt.length <= 40 && (tl === 'google' || tl.indexOf('google') === 0 || tl.indexOf('continue with google') >= 0 || tl.indexOf('sign in with google') >= 0 || tt.indexOf('谷歌') >= 0 || tl === 'phone' || tl === 'phone number' || tl === 'mobile' || tt === '手机号' || tt === '手机验证码')) { tabs[k].style.display = 'none'; }
         }
         if (location.hash.indexOf('#/login') === 0 && !document.body.getAttribute('data-ns-email-init')) {
           for (var m = 0; m < tabs.length; m++) {
@@ -165,6 +165,10 @@ enum WebNavPolicy {
         let isBlockedHash = frag.hasPrefix("/subscribe") || frag.hasPrefix("#/subscribe") ||
                             frag.hasPrefix("#/pay") || frag.hasPrefix("/pay")
 
+        // Block Google OAuth hosts from kicking user into external Safari (blank page + lost session).
+        if host == "accounts.google.com" || host == "oauth2.googleapis.com" {
+            return .cancel
+        }
         if isMainFrame && (isBlockedPath || isBlockedHash) {
             return .cancel
         }

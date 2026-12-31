@@ -28,7 +28,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.alphapulse.northstar
         PRODUCT_NAME: NorthStar
         MARKETING_VERSION: "2.2.0"
-        CURRENT_PROJECT_VERSION: "213"
+        CURRENT_PROJECT_VERSION: "214"
         SWIFT_VERSION: "5.0"
         CODE_SIGN_STYLE: Automatic
         TARGETED_DEVICE_FAMILY: "1"
